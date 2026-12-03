@@ -23,3 +23,15 @@ data/
 .DS_Store
 .idea/
 .vscode/
+
+# Claude Code local files (CLAUDE.md is kept as shared project guide)
+.claude/
+CLAUDE.local.md
+
+# Secrets / keys
+*.pem
+*.key
+*.p12
+credentials*.json
+service-account*.json
+secrets/
