@@ -24,8 +24,9 @@ data/
 .idea/
 .vscode/
 
-# Claude Code local files (CLAUDE.md is kept as shared project guide)
+# Claude Code local files (managed only on the dev laptop)
 .claude/
+CLAUDE.md
 CLAUDE.local.md
 
 # Secrets / keys
