@@ -1,0 +1,33 @@
+[project]
+name = "forest-talk-server"
+version = "0.1.0"
+description = "Forest Talk 앱 서버(FastAPI)"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi>=0.165.1",
+    "pydantic-settings>=2.16.4",
+    "uvicorn>=0.55.0",
+]
+
+[tool.uv]
+# 배포 대상은 패키지가 아니라 app/ 폴더 그대로이므로 빌드·설치하지 않는다.
+package = false
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.17.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

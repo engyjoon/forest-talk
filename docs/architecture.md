@@ -241,7 +241,9 @@ FastAPI 수명 주기(lifespan) 안에서 asyncio 작업으로 실행합니다.
 ## 개발 환경과 규칙
 
 - **Python 3.13, uv**: 가상 환경과 잠금 파일(`uv.lock`)을 uv로 관리합니다. Docker 이미지는 `python:3.13-slim`을 씁니다.
-- **설정**: `pydantic-settings`로 `.env`와 환경 변수를 읽습니다.
+- **설정**: `pydantic-settings`로 `server/.env`와 환경 변수를 읽습니다(환경 변수가 우선). 항목은 `server/.env.example`에 있습니다. 서버 소유자 비밀값(`OWNER_SECRET`)이 없거나 32자보다 짧으면 서버가 시작하지 않습니다.
+- **프로젝트 위치**: `pyproject.toml`과 `uv.lock`은 `server/`에 둡니다. 앱 이미지에 들어갈 것이 `server/`뿐이라 M0-7의 Docker 빌드 컨텍스트를 `server/`로 좁힐 수 있습니다. 명령은 `server/`에서 `uv run ...`으로 실행합니다.
+- **헬스 체크**: `GET /api/health`. DB에 질의해 스키마 버전까지 확인하고 `{"status": "ok"}`(200) 또는 `{"status": "unavailable"}`(503)만 돌려줍니다.
 - **품질**: ruff로 린트·포맷, pytest로 테스트(FastAPI 테스트 클라이언트 사용)
 - **로그**: 표준 `logging`으로 stdout에 남기고, Docker 로그 파일 크기를 제한합니다. 로그에 IP, 질문·답변 원문, 토큰을 남기지 않습니다.
 - **시간**: DB에는 UTC(ISO 8601)로 저장하고, 화면에서 한국 시간으로 보여 줍니다. 표기는 `2026-12-04T01:23:45.678Z` 한 가지로 고정합니다(문자열 비교가 곧 시간 비교가 되도록).
@@ -250,11 +252,15 @@ FastAPI 수명 주기(lifespan) 안에서 asyncio 작업으로 실행합니다.
 
 필요한 시점에 하나씩 추가합니다. 새 의존성을 더할 때는 이 표를 함께 고칩니다.
 
+- `uvicorn`은 확장(`[standard]`: uvloop, httptools 등) 없이 씁니다. 연결 100여 개 규모에서는 기본 구현으로 충분하고 메모리와 설치 크기가 작습니다.
+- `fastapi` 0.165부터 `opentelemetry-api`(계측 인터페이스만, 수집기·SDK 없음)가 필수 의존성으로 함께 설치됩니다. 직접 쓰지는 않습니다.
+
 | 패키지 | 용도 | 추가 시점 |
 | --- | --- | --- |
 | `fastapi`, `uvicorn` | 앱 서버 | M0-3 |
 | `pydantic-settings` | 설정 읽기 | M0-3 |
 | `pytest`, `ruff` | 테스트, 린트(개발용) | M0-3 |
+| `httpx2` | FastAPI 테스트 클라이언트(개발용). Starlette 1.x가 `httpx` 대신 권장 | M0-3 |
 | `sse-starlette` | SSE 응답, 연결 종료 감지, 핑. 직접 구현과 비교해 M1-4에서 확정 | M1-4 |
 | `segno` | 참여자 입장 QR과 강사용 1회용 QR의 SVG 생성 | M1-2 |
 | `markdown-it-py` | MD 제목 기준 섹션 분할. 코드 블록 안의 `#`을 제목으로 잘못 읽지 않도록 정규식 대신 파서 사용 | M2-3 |
@@ -263,12 +269,24 @@ FastAPI 수명 주기(lifespan) 안에서 asyncio 작업으로 실행합니다.
 
 ## 저장소 구조
 
-기획서의 제안 구조를 따르고, 화면 쪽에 공용 폴더와 외부 라이브러리 폴더를 더합니다. 세부 파일 구성은 M0-3에서 정합니다.
+기획서의 제안 구조를 따르고, 화면 쪽에 공용 폴더와 외부 라이브러리 폴더를 더합니다. `server/`의 세부 파일 구성은 M0-3에서 아래와 같이 정했습니다.
 
 ```text
 forest-talk/
 ├── server/
-│   ├── app/              # FastAPI 앱(설정, DB, 브로드캐스터, API, ai/)
+│   ├── pyproject.toml    # uv 프로젝트(의존성, ruff, pytest 설정), uv.lock, .python-version
+│   ├── .env.example      # 설정 항목 예시. 실제 값은 server/.env(커밋 안 함) 또는 환경 변수
+│   ├── app/              # FastAPI 앱
+│   │   ├── __main__.py   # 실행 진입점(python -m app): 워커 1개, 접속 로그 끔
+│   │   ├── main.py       # create_app(): lifespan에서 DB 열기·마이그레이션, 라우터 등록
+│   │   ├── config.py     # 설정(pydantic-settings)
+│   │   ├── db.py         # 연결·PRAGMA, BEGIN IMMEDIATE 도우미, 열어 두는 연결, 스레드 실행
+│   │   ├── migrations.py # 번호 순 마이그레이션 실행기(user_version)
+│   │   ├── clock.py      # utc_now()
+│   │   ├── codes.py      # 주소용 코드 생성, 비밀값 생성·해시
+│   │   ├── logging_config.py
+│   │   └── api/          # 엔드포인트(/api/...). 지금은 health.py
+│   │                     # 뒤에 브로드캐스터, 화면별 조회 모듈, ai/가 이 폴더 옆에 더해짐
 │   ├── migrations/       # 0001_init.sql 등
 │   └── tests/
 ├── web/
@@ -285,7 +303,7 @@ forest-talk/
 | 작업 | 이 문서에서 넘기는 내용 |
 | --- | --- |
 | M0-2 데이터 모델(완료) | 관리자 토큰은 해시로 저장. 입장코드·발표코드·클래스 ID는 서로 다른 무작위 값. 시간은 UTC. 공개 범위 세 단계를 SQL 조건으로 거를 수 있는 상태 컬럼. 공감 UNIQUE 제약. 클래스별 이벤트 버전 번호. 강사용 QR의 1회용 코드. 결과는 [데이터 모델](data-model.md) |
-| M0-3 서버 골격 | 위 저장소 구조, uv·ruff·pytest, 프로세스 1개 실행. 엔드포인트는 async, DB 호출은 스레드. 연결을 여는 함수 한 곳에서 PRAGMA 설정, 쓰기는 `BEGIN IMMEDIATE`. 연결 하나는 프로세스가 떠 있는 동안 열어 둠. 첫 마이그레이션은 데이터 모델 문서의 `CREATE` 문 |
+| M0-3 서버 골격(완료) | 위 저장소 구조, uv·ruff·pytest, 프로세스 1개 실행. 엔드포인트는 async, DB 호출은 스레드. 연결을 여는 함수 한 곳에서 PRAGMA 설정, 쓰기는 `BEGIN IMMEDIATE`. 연결 하나는 프로세스가 떠 있는 동안 열어 둠. 첫 마이그레이션은 데이터 모델 문서의 `CREATE` 문 |
 | M0-6 VM·HTTPS | Caddy SSE 압축 확인, 화면 주소 연결(rewrite), 요청 크기 제한, 접속 로그 IP 제외, 보안 헤더, 스왑 1GB |
 | M0-7 배포 | 이미지는 GitHub Actions에서 빌드하고 VM은 받아 오기만 함 |
 | M1-1 클래스·토큰 | 클래스 생성 권한(서버 소유자 비밀값), 관리 화면 쿠키 인증과 주소창 토큰 지우기 |
