@@ -20,6 +20,7 @@ AI-assisted lecture Q&A — QR 입장, 익명 질문, AI 질문 요약과 강의
 - [기획서](docs/planning.md)
 - [개발 로드맵](docs/roadmap.md)
 - [아키텍처](docs/architecture.md)
+- [데이터 모델](docs/data-model.md)
 
 ## 상태
 
