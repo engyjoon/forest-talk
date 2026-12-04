@@ -8,20 +8,20 @@ M0-1에서 확정한 기술 스택과 그 근거를 적습니다. 판단 기준�
 
 | 영역 | 결정 |
 | --- | --- |
-| 운영 환경 | 1차는 집의 맥미니(Apple Silicon) 한 대. 자기 도메인과 Cloudflare Tunnel로 공개. 확대할 때 GCP e2-micro로 이전 |
+| 운영 환경 | 1차는 집의 맥미니(Apple Silicon) 한 대. 개발·검증은 Tailscale 사설망 안에서, 첫 강의 전에 자기 도메인과 Cloudflare Tunnel로 공개. 확대할 때 GCP e2-micro로 이전 |
 | 언어·런타임 | Python 3.13 |
 | 앱 서버 | FastAPI + Uvicorn, **프로세스 1개(워커 1개)** |
 | DB | SQLite(WAL 모드), 표준 라이브러리 `sqlite3`와 직접 작성한 SQL, ORM 없음 |
 | DB 스키마 변경 | 번호를 붙인 SQL 파일(`server/migrations/0001_*.sql`), 적용 버전은 `PRAGMA user_version`에 기록 |
 | 실시간 갱신 | SSE(서버 → 화면 한 방향). 질문·공감·승인 같은 쓰기는 일반 HTTP 요청 |
 | 화면 | 빌드 단계 없는 정적 HTML + ES 모듈, **Preact + htm**(고정 버전 파일을 저장소에 포함), CSS 직접 작성 |
-| 웹서버 | Caddy 2: 정적 파일 제공, `/api` 요청을 앱 서버로 전달, 보안 헤더. HTTPS는 Cloudflare가 맡음(GCP에서 터널 없이 돌릴 때는 Caddy가 자동 발급·갱신) |
+| 웹서버 | Caddy 2: 정적 파일 제공, `/api` 요청을 앱 서버로 전달, 보안 헤더. HTTPS는 앞단(개발·검증은 Tailscale Serve, 공개 뒤는 Cloudflare)이 맡음(GCP에서 터널 없이 돌릴 때는 Caddy가 자동 발급·갱신) |
 | AI | Claude API, 공식 Python SDK `anthropic`의 비동기 클라이언트(`AsyncAnthropic`). 모델과 노력도는 M2-1에서 확정 |
 | 백그라운드 작업 | 앱 프로세스 안의 asyncio 작업(AI 정리 주기, 보관 기간 지난 데이터 삭제). Redis·작업 큐·cron 없음 |
 | 인증 | 클래스 생성은 서버 소유자 비밀값(`.env`), 클래스 관리는 클래스별 관리자 토큰(쿠키로 교환), 참여자는 로그인 없음 |
 | QR 코드 | `segno`(의존성 없는 순수 파이썬, SVG 출력) |
 | 패키지·도구 | uv(`pyproject.toml` + `uv.lock`), ruff(린트·포맷), pytest |
-| 배포 | Docker Compose: `caddy`, `app`, `cloudflared` 컨테이너 3개, 호스트 포트 없음, DB 파일은 컨테이너 볼륨(`data/`). 이미지는 GitHub Actions에서 amd64·arm64로 빌드하고 서버가 받아 옴 |
+| 배포 | Docker Compose: `caddy`, `app` 컨테이너 2개, 공개할 때 `cloudflared` 추가. 호스트 포트는 맥미니 자신(`127.0.0.1`)에만 하나, DB 파일은 컨테이너 볼륨(`data/`). 이미지는 GitHub Actions에서 amd64·arm64로 빌드하고 서버가 받아 옴 |
 
 ## 구성
 
@@ -30,9 +30,8 @@ flowchart LR
     P["참여자 화면<br/>/j/입장코드"]
     I["관리 화면<br/>/admin/클래스ID#토큰"]
     S["발표 화면<br/>/show/발표코드"]
-    CF["Cloudflare<br/>HTTPS"]
+    IN["HTTPS 입구<br/>개발·검증: Tailscale Serve<br/>공개 뒤: Cloudflare Tunnel"]
     subgraph VM["집의 맥미니 · Docker Compose"]
-        T["cloudflared<br/>터널(나가는 연결)"]
         C["Caddy<br/>정적 파일(web/) · 보안 헤더"]
         subgraph APP["app 컨테이너 · 프로세스 1개"]
             API["FastAPI<br/>API · SSE"]
@@ -42,9 +41,8 @@ flowchart LR
         D[("SQLite<br/>data/forest-talk.db")]
     end
     AI["Claude API"]
-    P & I & S -- HTTPS --> CF
-    CF -- 터널 --> T
-    T -- HTTP --> C
+    P & I & S -- HTTPS --> IN
+    IN -- HTTP --> C
     C -- "/api/*" --> API
     API <--> BR
     BG --> BR
@@ -53,19 +51,35 @@ flowchart LR
     BG --> AI
 ```
 
-HTTPS는 Cloudflare에서 끝나고, cloudflared가 맥미니에서 바깥으로 맺어 둔 터널로 요청을 받아 Caddy에 넘깁니다. 정적 화면 파일은 Caddy가 바로 내보내고, 앱 서버는 API와 SSE만 맡습니다. AI 호출은 참여자 요청을 처리하는 도중이 아니라 백그라운드 작업에서만 합니다.
+HTTPS는 앞단의 입구에서 끝나고, Caddy는 HTTP로 요청을 받습니다. 입구는 개발·검증 동안에는 내 기기만 들어오는 Tailscale Serve이고, 첫 강의 전에 누구나 들어오는 Cloudflare Tunnel로 바꿉니다([운영 환경](#운영-환경)). 정적 화면 파일은 Caddy가 바로 내보내고, 앱 서버는 API와 SSE만 맡습니다. AI 호출은 참여자 요청을 처리하는 도중이 아니라 백그라운드 작업에서만 합니다.
 
 ## 운영 환경
 
-1차 운영은 집에서 상시 켜 두는 맥미니(Apple Silicon)에서 하고, 다른 강사가 쓰거나 규모를 키울 때 GCP e2-micro로 옮깁니다(2026-12-04 결정). 아래에 적은 외부 서비스의 동작과 한도는 같은 날 공식 문서로 확인한 것이고, 실제 동작은 M0-6에서 확인합니다.
+1차 운영은 집에서 상시 켜 두는 맥미니(Apple Silicon)에서 하고, 다른 강사가 쓰거나 규모를 키울 때 GCP e2-micro로 옮깁니다(2026-12-04 결정). 아래에 적은 외부 서비스의 동작과 한도는 같은 날 공식 문서로 확인한 것이고, 실제 동작은 M0-6(사설망)과 M4-0(공개)에서 확인합니다.
 
 - **바꾼 이유**: 처음 계획의 큰 위험은 모두 e2-micro에서 나왔습니다. 메모리 1GB, 평소 vCPU 0.25개, 무료 외부 전송 월 1GB, 오리건까지의 왕복 시간입니다. 강사 한 사람이 자기 강의에 쓰는 단계에서는 맥미니가 이 네 가지를 없앱니다.
 - **잃는 것**: 강의 중 집의 정전이나 인터넷 장애는 강의장에서 고칠 수 없고, 공개 서비스가 개인 기기에서 돕니다. 내 강의만 걸려 있는 동안에만 받아들이는 위험이며, 아래 "GCP로 옮기는 기준"에 닿으면 옮깁니다.
-- **옮길 수 있게 지키는 것**: 주소는 처음부터 자기 도메인으로, 실행은 처음부터 Docker Compose로 합니다. 프로세스 1개, SQLite, 가벼운 의존성, 첫 로딩 50KB, e2-micro 메모리 예산도 그대로 지킵니다([자원 예산](#자원-예산예상치)).
+- **옮길 수 있게 지키는 것**: 공개 주소는 자기 도메인으로, 실행은 처음부터 Docker Compose로 합니다. 프로세스 1개, SQLite, 가벼운 의존성, 첫 로딩 50KB, e2-micro 메모리 예산도 그대로 지킵니다([자원 예산](#자원-예산예상치)).
+
+### 두 단계: 사설망에서 개발, 공개는 첫 강의 전에
+
+실제 강의에 언제 쓸지 정해지지 않았으므로, 도메인 구입과 바깥 공개는 필요한 시점까지 미룹니다(2026-12-04 결정).
+
+| 단계 | 입구 | 들어올 수 있는 기기 | 작업 |
+| --- | --- | --- | --- |
+| 개발·검증 | Tailscale Serve. 주소는 `<기기>.<tailnet>.ts.net` | Tailscale로 내 사설망에 들어온 기기(노트북, 내 휴대폰) | M0-6 |
+| 공개 | 자기 도메인과 Cloudflare Tunnel | 주소를 아는 누구나 | M4-0, 첫 강의 2~3주 전까지 |
+
+- **Tailscale Serve**: 맥미니에서 이미 쓰는 Tailscale의 기능입니다. 맥미니의 `127.0.0.1` 포트 하나를 사설망 안에 HTTPS로 내보내고, 인증서는 Tailscale이 Let's Encrypt로 받습니다. 그래서 Caddy 컨테이너는 포트 하나를 `127.0.0.1`에만 엽니다. 인증서를 받으면 기기 이름이 인증서 공개 기록에 남습니다.
+- **사설망에서 할 수 있는 것**: 화면과 API 개발 전체, 관리 화면 쿠키(HTTPS 필요), 배포와 백업·복원 연습, 앱과 DB 기준의 부하 테스트. 바깥에 공개된 것이 없어 공격받을 면도 없습니다.
+- **공개해야 할 수 있는 것**: Tailscale이 없는 휴대폰의 접속, 터널을 거친 경로에서의 SSE·캐시 동작, 강의용 노트북과 강의장 네트워크에서의 접속 확인. 터널에서만 드러나는 문제를 고칠 시간이 필요하므로 강의 직전이 아니라 2~3주 전에 합니다.
+- **주소를 설정값으로**: QR과 링크를 만들 때 쓰는 공개 주소와 Caddy의 사이트 주소를 설정값으로 받습니다. 지금은 `ts.net` 주소를 넣고, 공개할 때 도메인으로 바꿉니다(M1-2).
+- **Cloudflare를 전제로 한 규칙은 지금부터**: IP 헤더 제거, SSE 응답 헤더 유지 같은 규칙은 개발 단계부터 지켜, 터널을 붙일 때 고칠 것이 없게 합니다.
+- **미루는 대가**: 터널에서만 생기는 문제를 늦게 발견합니다. 도메인을 사기 전에 Tailscale Funnel로 잠깐 공개해 낯선 휴대폰의 접속만 먼저 볼 수 있습니다.
 
 ### 공개 방식: 자기 도메인과 Cloudflare Tunnel
 
-참여자는 강의장에서 자기 휴대폰으로 들어오므로 집 안의 맥미니에 공개 HTTPS 주소가 있어야 합니다.
+참여자는 강의장에서 자기 휴대폰으로 들어오므로, 실제 강의에 쓰려면 집 안의 맥미니에 공개 HTTPS 주소가 있어야 합니다. 아래는 공개 단계(M4-0)의 선택입니다. 그때 써 본 결과에 따라 Tailscale Funnel로 바꿀 수 있습니다.
 
 | 방식 | 판단 |
 | --- | --- |
@@ -75,14 +89,14 @@ HTTPS는 Cloudflare에서 끝나고, cloudflared가 맥미니에서 바깥으로
 
 - **도메인**: 터널로 앱을 공개하려면 Cloudflare에 올린 도메인이 필요합니다. 무료 인증서는 1단계 하위 도메인(`talk.example.com`)까지만 덮으므로 그 형태로 씁니다.
 - **연결**: cloudflared는 Cloudflare로 나가는 TCP/UDP 7844만 씁니다. 들어오는 포트는 필요 없습니다.
-- **SSE**: 터널은 응답을 기본으로 버퍼에 모으지만, 응답이 `Content-Type: text/event-stream`이면 도착하는 대로 흘려 보냅니다. 읽기 타임아웃은 125초라 15초 핑으로 충분합니다. 스트리밍 응답의 총 연결 시간 상한은 문서에 없어 M0-6과 M1-9에서 실측합니다.
+- **SSE**: 터널은 응답을 기본으로 버퍼에 모으지만, 응답이 `Content-Type: text/event-stream`이면 도착하는 대로 흘려 보냅니다. 읽기 타임아웃은 125초라 15초 핑으로 충분합니다. 스트리밍 응답의 총 연결 시간 상한은 문서에 없어 M4-0에서 실측합니다.
 - **Quick Tunnel 금지**: 도메인 없이 쓰는 `trycloudflare.com` 주소는 SSE를 지원하지 않고 동시 요청이 200개로 제한됩니다. 시험용으로도 쓰지 않습니다.
 - **Cloudflare가 보는 것**: HTTPS가 Cloudflare에서 끝나므로 Cloudflare는 접속 IP와 요청 내용(질문, 관리 화면 쿠키)을 볼 수 있습니다. 기획서의 보안과 데이터 정책에 이 사실을 적고, 참여자에게 안내할 문구는 M1-8에서 정합니다.
 - **주소 유지**: 도메인이 같으면 GCP로 옮겨도 입장 링크, 관리 링크, 관리 화면 쿠키가 그대로 유효합니다.
 
 ### 맥미니에서의 실행
 
-- **Compose 그대로**: `caddy`, `app`, `cloudflared` 컨테이너 3개로 실행합니다. cloudflared가 Compose 네트워크 안에서 `caddy`로 연결하므로 맥미니의 포트를 하나도 열지 않습니다. 맥미니에서 이미 돌고 있는 다른 서비스와 포트가 겹치지 않습니다.
+- **Compose 그대로**: `caddy`, `app` 컨테이너 2개로 실행하고, 공개할 때 `cloudflared`를 더합니다. Caddy는 포트 하나를 `127.0.0.1`에만 열어 집 안의 다른 기기에서는 닿지 않게 합니다. 포트 번호는 맥미니에서 이미 돌고 있는 서비스와 겹치지 않게 M0-6에서 정합니다. cloudflared는 Compose 네트워크 안에서 `caddy`로 연결하므로 포트가 더 필요하지 않습니다.
 - **컨테이너 도구**: 맥미니에 이미 쓰는 도구가 있으면 그것을 쓰고, 없으면 OrbStack이나 Colima 중에서 M0-6에서 고릅니다. launchd로 직접 실행하는 방식은 Compose 검증을 잃으므로 쓰지 않습니다.
 - **DB 위치**: SQLite 파일은 macOS 폴더를 연결하지 않고 컨테이너 볼륨에 둡니다. WAL은 네트워크 파일 시스템에서 동작하지 않고, VM 공유 폴더 위의 동작은 확인하지 못했습니다.
 - **두 아키텍처**: 맥미니는 arm64, e2-micro는 amd64입니다. 이미지를 두 아키텍처로 함께 빌드하고, 맥미니에서는 arm64만 실제로 돌게 되므로 CI에서 amd64 이미지를 띄워 헬스 체크까지 확인합니다(M0-7).
@@ -113,19 +127,29 @@ HTTPS는 Cloudflare에서 끝나고, cloudflared가 맥미니에서 바깥으로
 4. 맥미니의 cloudflared를 멈추고 VM에서 같은 터널로 띄웁니다. 두 곳에서 동시에 띄우면 요청이 나뉘어 DB가 둘로 갈리므로 한 곳에서만 띄웁니다.
 5. 확인한 뒤 맥미니의 데이터와 백업을 지웁니다.
 
-### M0-6에서 확인할 것
+### 단계별로 확인할 것
 
 문서로 확인하지 못했거나 직접 돌려 봐야 아는 것입니다.
+
+**M0-6(사설망 단계)**
+
+- 맥미니에 설치된 Tailscale 형태에서 Serve가 되는지(문서 안에서 macOS 변형에 대한 설명이 엇갈림), 재시동 뒤 Serve가 다시 뜨는지
+- SSE가 Tailscale Serve를 지나 바로 도착하는지, 브라우저와 HTTP/2로 연결되는지
+- 고른 컨테이너 도구가 재시동 뒤 로그인 없이 다시 뜨는지
+- 레지스트리의 공개 이미지를 토큰 없이 받을 수 있는지(M0-7)
+
+**M4-0(공개 단계)**
 
 - SSE가 터널을 지나 바로 도착하는지, 몇 시간짜리 연결이 유지되는지
 - Cloudflare가 JS·CSS를 자체 캐시에 두어 배포 뒤 옛 파일을 내보내지 않는지
 - 브라우저와 Cloudflare 사이가 HTTP/2 이상으로 연결되는지
-- 고른 컨테이너 도구가 재시동 뒤 로그인 없이 다시 뜨는지
-- 레지스트리의 공개 이미지를 토큰 없이 받을 수 있는지(M0-7)
 - 강의용 노트북과 강의장 네트워크에서 새 도메인이 열리는지
-- GCP 외부 IPv4 주소 요금이 무료 범위에 드는지(이전할 때)
 
-확인한 문서: [Tunnel 문제 해결(버퍼링과 SSE)](https://developers.cloudflare.com/tunnel/troubleshooting/), [연결 한도](https://developers.cloudflare.com/fundamentals/reference/connection-limits/), [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/), [Tunnel 시작하기](https://developers.cloudflare.com/tunnel/get-started/), [Universal SSL](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/), [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), [셀프 호스티드 러너 보안](https://docs.github.com/en/actions/reference/security/secure-use), [FileVault](https://support.apple.com/guide/deployment/dep82064ec40/web), [SQLite WAL](https://www.sqlite.org/wal.html)
+**GCP로 옮길 때**
+
+- GCP 외부 IPv4 주소 요금이 무료 범위에 드는지
+
+확인한 문서: [Tailscale Serve](https://tailscale.com/kb/1312/serve), [Tailscale HTTPS 인증서](https://tailscale.com/kb/1153/enabling-https), [Tunnel 문제 해결(버퍼링과 SSE)](https://developers.cloudflare.com/tunnel/troubleshooting/), [연결 한도](https://developers.cloudflare.com/fundamentals/reference/connection-limits/), [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/), [Tunnel 시작하기](https://developers.cloudflare.com/tunnel/get-started/), [Universal SSL](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/), [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), [셀프 호스티드 러너 보안](https://docs.github.com/en/actions/reference/security/secure-use), [FileVault](https://support.apple.com/guide/deployment/dep82064ec40/web), [SQLite WAL](https://www.sqlite.org/wal.html)
 
 ## 영역별 결정과 근거
 
@@ -178,7 +202,7 @@ SSE를 쓰되 다음 규칙을 지킵니다.
 - **연결 유지**: 15초마다 빈 주석 줄(핑)을 보내 프록시와 휴대폰 네트워크가 연결을 끊지 않게 합니다. Cloudflare의 읽기 타임아웃 125초보다 충분히 짧습니다.
 - **응답 헤더**: SSE 응답의 `Content-Type: text/event-stream`을 Caddy나 앱이 바꾸지 않게 합니다. Cloudflare Tunnel은 이 헤더가 있을 때만 응답을 버퍼에 모으지 않습니다.
 - **재연결**: 휴대폰 화면이 꺼졌다 켜지는 일이 잦습니다. 다시 연결되면 지나간 이벤트를 재생하지 않고, 위와 같이 첫 이벤트로 현재 상태를 새로 받습니다. 브로드캐스터는 메모리에만 있어 서버가 재시작되면 이벤트 기록이 사라지므로 이 방식이 더 단순하고 안전합니다. 서버 재시작 뒤 100명이 한꺼번에 다시 붙지 않도록, 재연결 대기 시간(SSE `retry` 값)을 연결마다 조금씩 다르게 줍니다.
-- **HTTP/2**: 브라우저와 맞닿는 쪽이 HTTP/2를 쓰면, 강사가 관리 화면과 발표 화면을 여러 탭으로 열어도 HTTP/1.1의 "도메인당 연결 6개" 제한에 걸리지 않습니다. 맥미니에서는 Cloudflare가 그 자리에 있으므로 M0-6에서 확인하고, GCP에서 터널 없이 돌릴 때는 Caddy가 HTTPS에서 HTTP/2를 씁니다.
+- **HTTP/2**: 브라우저와 맞닿는 쪽이 HTTP/2를 쓰면, 강사가 관리 화면과 발표 화면을 여러 탭으로 열어도 HTTP/1.1의 "도메인당 연결 6개" 제한에 걸리지 않습니다. 맥미니에서는 입구(Tailscale Serve, 공개 뒤에는 Cloudflare)가 그 자리에 있으므로 각각 M0-6과 M4-0에서 확인하고, GCP에서 터널 없이 돌릴 때는 Caddy가 HTTPS에서 HTTP/2를 씁니다.
 
 ### 화면: 빌드 없는 Preact + htm
 
@@ -196,18 +220,18 @@ Preact + htm을 세 화면 모두에 씁니다.
 - **XSS 1차 방어**: Preact는 텍스트를 기본으로 이스케이프합니다. 질문·답변을 HTML로 넣는 `dangerouslySetInnerHTML`은 쓰지 않습니다.
 - **답변 표시(M3-2에서 확정)**: 1차는 줄바꿈만 살린 텍스트로 보여 줍니다. 강의 자료가 MD라 AI 초안에 코드·목록 문법이 섞일 수 있습니다. 프롬프트에서 일반 텍스트로 쓰게 할지, 코드 블록과 목록만 허용하는 작은 렌더러(HTML 문자열이 아니라 DOM 노드를 만드는 방식)를 둘지 정합니다.
 - **모듈 로딩**: 빌드가 없으면 브라우저가 모듈을 단계별로 찾아 받아서, 서버까지의 왕복 시간이 단계마다 더해집니다. GCP 오리건으로 옮기면 이 시간이 더 길어집니다. HTML에 `<link rel="modulepreload">`로 필요한 모듈을 미리 알리고, import 단계를 얕게 유지합니다.
-- **캐시**: 파일 이름에 해시가 없으므로 HTML·JS·CSS는 `Cache-Control: no-cache`(매번 ETag로 확인)로 내보내, 배포 뒤에 옛 파일이 남지 않게 합니다. Cloudflare의 캐시가 이 헤더를 따르는지는 M0-6에서 확인합니다.
+- **캐시**: 파일 이름에 해시가 없으므로 HTML·JS·CSS는 `Cache-Control: no-cache`(매번 ETag로 확인)로 내보내, 배포 뒤에 옛 파일이 남지 않게 합니다. Cloudflare의 캐시가 이 헤더를 따르는지는 M4-0에서 확인합니다.
 - **전송량**: 참여자 화면 첫 로딩(HTML·JS·CSS, gzip)을 50KB 이하로 유지하는 것을 목표로 합니다.
 
 ### 웹서버: Caddy
 
-nginx + certbot 조합보다 설정이 짧고, 인증서 발급·갱신과 HTTP/2가 기본으로 됩니다. 맥미니에서는 HTTPS를 Cloudflare가 맡지만, 정적 파일과 보안 헤더를 설정 파일 하나로 다루고 GCP에서 터널 없이도 같은 파일로 돌릴 수 있어 그대로 씁니다.
+nginx + certbot 조합보다 설정이 짧고, 인증서 발급·갱신과 HTTP/2가 기본으로 됩니다. 맥미니에서는 HTTPS를 앞단(Tailscale Serve, 공개 뒤에는 Cloudflare)이 맡지만, 정적 파일과 보안 헤더를 설정 파일 하나로 다루고 GCP에서 터널 없이도 같은 파일로 돌릴 수 있어 그대로 씁니다.
 
 - **역할**: `web/` 정적 파일 제공, `/api/*`를 `app:8000`으로 전달
-- **HTTPS**: 맥미니에서는 Compose 네트워크 안에서 HTTP로만 듣고, 자동 HTTPS와 HTTP에서 HTTPS로 보내는 리다이렉트를 끕니다. 켜 두면 터널 뒤에서 리다이렉트가 끝없이 반복됩니다. 사이트 주소를 환경 변수로 받게 해, 터널 없이 돌릴 때는 같은 Caddyfile로 인증서를 자동 발급받습니다.
+- **HTTPS**: 맥미니에서는 HTTP로만 듣고, 자동 HTTPS와 HTTP에서 HTTPS로 보내는 리다이렉트를 끕니다. 켜 두면 터널 뒤에서 리다이렉트가 끝없이 반복됩니다. 사이트 주소를 환경 변수로 받게 해, 터널 없이 돌릴 때는 같은 Caddyfile로 인증서를 자동 발급받습니다.
 - **SSE**: Caddy는 `text/event-stream` 응답을 버퍼에 모으지 않고 바로 흘려 보냅니다. 압축(`encode`)이 SSE 응답을 붙잡지 않는지는 M0-6에서 확인하고, 필요하면 SSE 경로를 압축 대상에서 뺍니다.
 - **접속 로그**: 기획서의 "IP 등 식별 정보를 남기지 않음" 원칙에 따라 Caddy 접속 로그는 끕니다. Caddy 접속 로그는 요청 헤더도 함께 남기는데, Cloudflare가 방문자 IP를 헤더에 실어 보내기 때문입니다. Uvicorn 접속 로그도 끕니다(`--no-access-log`).
-- **IP 헤더 제거**: Cloudflare가 붙이는 `CF-Connecting-IP`와 `X-Forwarded-For`를 Caddy에서 지우고 앱에 넘깁니다. 앱 코드가 방문자 IP를 실수로라도 읽거나 저장할 수 없게 합니다.
+- **IP 헤더 제거**: 앞단이 붙이는 IP 헤더(Cloudflare의 `CF-Connecting-IP`, `X-Forwarded-For`)를 Caddy에서 지우고 앱에 넘깁니다. 사설망 단계부터 적용하고, 가짜 헤더를 넣은 요청으로 지워지는지 확인합니다(M1-8). 앱 코드가 방문자 IP를 실수로라도 읽거나 저장할 수 없게 합니다.
 - **주소 연결**: `/j/*`, `/show/*`, `/admin/*`는 각 화면의 `index.html`로 연결합니다(rewrite). 코드가 유효한지는 화면이 API로 확인합니다.
 - **요청 크기 제한**: 요청 본문 크기에 상한을 둡니다.
 - **보안 헤더**: `Content-Security-Policy`(자기 도메인만 허용, `frame-ancestors 'none'` 포함), `Strict-Transport-Security`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`. 화면과 API가 같은 도메인이므로 CORS는 허용하지 않습니다.
@@ -252,7 +276,7 @@ CLAUDE.md 원칙대로 참여자 링크와 관리 링크는 주소 형태부터 
 
 - **질문**: 글자 수 상한, 참여자별 등록 속도 제한, 클래스별 총 질문 수 상한
 - **참여자 구분**: 로그인이 없으므로 브라우저에 무작위 참여자 ID를 쿠키로 심어 공감 중복 방지와 속도 제한에 씁니다. 쿠키를 지우면 우회되므로 클래스별 총량 상한을 함께 둡니다. IP는 저장하지 않습니다.
-- **없는 코드 조회**: 터널 뒤에서는 모든 요청이 cloudflared에서 온 것으로 보이고 IP 헤더도 Caddy에서 지우므로, 앱은 방문자를 IP로 구분하지 않습니다. 없는 입장 코드를 반복해 조회하는 요청은 Cloudflare의 속도 제한 규칙(무료 플랜에 1개, IP 기준)으로 막습니다(M1-3에서 확정).
+- **없는 코드 조회**: 터널 뒤에서는 모든 요청이 cloudflared에서 온 것으로 보이고 IP 헤더도 Caddy에서 지우므로, 앱은 방문자를 IP로 구분하지 않습니다. 없는 입장 코드를 반복해 조회하는 요청은 Cloudflare의 속도 제한 규칙(무료 플랜에 1개, IP 기준)으로 막습니다. 방침은 M1-3에서 정하고 규칙은 공개할 때(M4-0) 겁니다. 그 전에는 내 기기만 들어오므로 필요하지 않습니다.
 - **자료**: 파일 크기 상한, 클래스별 자료 총량 상한
 - **자료 URL 가져오기(M2-2)**: 서버가 강사가 입력한 주소를 직접 호출하는 경로입니다. HTTPS와 GitHub 도메인(`raw.githubusercontent.com`, `github.com`, `*.github.io`)만 허용하고, 다른 도메인으로 넘어가는 리다이렉트는 따라가지 않으며, 응답 크기와 시간에 상한을 둡니다.
 - **AI**: 일일 사용량 상한(M2-4)
@@ -375,7 +399,7 @@ forest-talk/
 │   ├── instructor/       # 관리 화면, 발표 화면
 │   ├── shared/           # 공용 JS 모듈, CSS
 │   └── vendor/           # Preact, htm 고정 버전
-├── deploy/               # compose.yaml(caddy, app, cloudflared), Caddyfile, 배포·백업 스크립트
+├── deploy/               # compose.yaml(caddy, app, 공개할 때 cloudflared), Caddyfile, 배포·백업 스크립트
 └── .github/workflows/
 ```
 
@@ -385,19 +409,21 @@ forest-talk/
 | --- | --- |
 | M0-2 데이터 모델(완료) | 관리자 토큰은 해시로 저장. 입장코드·발표코드·클래스 ID는 서로 다른 무작위 값. 시간은 UTC. 공개 범위 세 단계를 SQL 조건으로 거를 수 있는 상태 컬럼. 공감 UNIQUE 제약. 클래스별 이벤트 버전 번호. 강사용 QR의 1회용 코드. 결과는 [데이터 모델](data-model.md) |
 | M0-3 서버 골격(완료) | 위 저장소 구조, uv·ruff·pytest, 프로세스 1개 실행. 엔드포인트는 async, DB 호출은 스레드. 연결을 여는 함수 한 곳에서 PRAGMA 설정, 쓰기는 `BEGIN IMMEDIATE`. 연결 하나는 프로세스가 떠 있는 동안 열어 둠. 첫 마이그레이션은 데이터 모델 문서의 `CREATE` 문 |
-| M0-6 맥미니 운영 준비 | 도메인과 Cloudflare Tunnel, 컨테이너 도구와 무인 운영 설정, ["M0-6에서 확인할 것"](#m0-6에서-확인할-것). Caddy는 자동 HTTPS 끄기와 주소 환경 변수, SSE 압축 확인, 화면 주소 연결(rewrite), 요청 크기 제한, 접속 로그 끄기와 IP 헤더 제거, 보안 헤더. 백업은 Time Machine에서 DB를 빼고 복원까지 연습 |
-| M0-7 배포 | 이미지는 GitHub Actions에서 amd64·arm64로 빌드하고 서버는 받아 오기만 함. amd64 이미지 헬스 체크, 호스트 포트 없는 Compose, 컨테이너 메모리 상한, 진행 중인 클래스가 있으면 건너뛰는 배포 스크립트 |
+| M0-6 맥미니 운영 준비 | Tailscale Serve로 사설망 안의 HTTPS 주소, 컨테이너 도구와 무인 운영 설정, ["단계별로 확인할 것"](#단계별로-확인할-것)의 M0-6 항목. Caddy는 자동 HTTPS 끄기와 주소 환경 변수, SSE 압축 확인, 화면 주소 연결(rewrite), 요청 크기 제한, 접속 로그 끄기와 IP 헤더 제거, 보안 헤더. 백업은 Time Machine에서 DB를 빼고 복원까지 연습. 도메인과 바깥 공개는 M4-0 |
+| M0-7 배포 | 이미지는 GitHub Actions에서 amd64·arm64로 빌드하고 서버는 받아 오기만 함. amd64 이미지 헬스 체크, 호스트 포트를 `127.0.0.1`에만 여는 Compose, 컨테이너 메모리 상한, 진행 중인 클래스가 있으면 건너뛰는 배포 스크립트 |
 | M1-1 클래스·토큰 | 클래스 생성 권한(서버 소유자 비밀값), 관리 화면 쿠키 인증과 주소창 토큰 지우기 |
-| M1-3 질문·공감 | 남용 방지 한도 값, 참여자 ID 쿠키, 없는 코드 조회를 막는 Cloudflare 속도 제한 규칙 |
+| M1-2 QR·링크 | QR과 링크에 쓰는 공개 주소를 설정값으로 받음(지금은 `ts.net` 주소, 공개할 때 도메인) |
+| M1-3 질문·공감 | 남용 방지 한도 값, 참여자 ID 쿠키, 없는 코드 조회를 막는 방침(규칙은 M4-0에서) |
 | M1-4 SSE | 화면 종류별 채널 분리, 첫 이벤트로 현재 상태 전송, 버전 번호, 이벤트에 바뀐 데이터 싣기, 공감 수 묶는 간격, 15초 핑, 재연결 대기 시간 분산, `sse-starlette` 사용 여부 |
 | M1-5 참여자 화면 | `modulepreload`, 첫 로딩 50KB 이하, `no-cache` |
 | M1-7 강사 휴대폰 | 강사용 QR은 1회용 코드로 |
-| M1-8 개인정보 점검 | Cloudflare의 IP 헤더가 앱과 로그에 남지 않는지, Cloudflare를 거친다는 안내 문구 |
-| M1-9 부하 테스트 | 맥미니에서 터널을 거친 실제 공개 경로로 실측. 동시 입장 100명, 서버 재시작 뒤 동시 재연결 상황 포함. 컨테이너 메모리가 상한 안에 드는지 확인. e2-micro 실측은 GCP 이전 작업으로 |
+| M1-8 개인정보 점검 | 앞단의 IP 헤더가 앱과 로그에 남지 않는지(가짜 헤더로 확인), 공개 뒤 Cloudflare를 거친다는 안내 문구 |
+| M1-9 부하 테스트 | 맥미니에서 사설망 안의 주소로 실측(앱과 DB 기준). 동시 입장 100명, 서버 재시작 뒤 동시 재연결 상황 포함. 컨테이너 메모리가 상한 안에 드는지 확인. 터널을 거친 경로는 M4-0, e2-micro 실측은 GCP 이전 작업으로 |
 | M2-1 AI 파이프라인 | 모델·노력도·처리 주기, 구조화 출력과 프롬프트 캐싱 배치, Files API 검토, 작업 감시 래퍼 |
 | M2-2 자료 등록 | URL 가져오기 허용 도메인과 크기·시간 상한 |
 | M3-2 답변 초안 | 답변 표시 방식(텍스트 또는 허용 목록 렌더러), 근거 표시 방식(인용 또는 구조화 출력), 질문을 데이터로 다루기 |
 | M3-3 승인 흐름 | 공개 범위 세 단계 테스트, 조건부 UPDATE로 중복 승인 방지 |
+| M4-0 공개 준비 | 도메인 구입과 Cloudflare 등록, `cloudflared` 추가, 공개 주소 설정값 바꾸기, ["단계별로 확인할 것"](#단계별로-확인할-것)의 M4-0 항목, 속도 제한 규칙, 터널을 거친 경로로 100명 부하 테스트. 첫 강의 2~3주 전까지 |
 | M4-2 점검 목록 | 강의 중 배포 금지, 강의장의 이동통신망에서 접속 확인, 맥미니 재시동 예정 없음 확인, 이번 강의를 맥미니로 할지 판단 |
 | M4-3 운영 모니터링 | 바깥에서 주기적으로 헬스 체크, 컨테이너 메모리가 상한에 닿는지 |
 | GCP 이전(이후 단계) | ["GCP로 옮기는 기준"](#gcp로-옮기는-기준)과 ["방법"](#gcp로-옮기는-방법). 스왑 1GB, 예산 알림, e2-micro 부하 테스트 |
