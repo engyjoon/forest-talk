@@ -19,7 +19,8 @@ AI-assisted lecture Q&A — QR 입장, 익명 질문, AI 질문 요약과 강의
 
 - [기획서](docs/planning.md)
 - [개발 로드맵](docs/roadmap.md)
+- [아키텍처](docs/architecture.md)
 
 ## 상태
 
-M0 준비 단계입니다. 기술 스택과 실행 방법은 정해지는 대로 이 문서에 추가합니다.
+M0 준비 단계입니다. 기술 스택은 FastAPI + SQLite + SSE, 화면은 Preact + htm(빌드 없음), 웹서버는 Caddy로 정했습니다([아키텍처](docs/architecture.md)). 실행 방법은 서버 골격이 생기면 추가합니다.
